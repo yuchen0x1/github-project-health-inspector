@@ -3,7 +3,7 @@
 一个 WorkBuddy Skill：**只给一个 GitHub 链接**，自动完成源码审计、安全与依赖漏洞检查、性能与工程化评估、同类项目研究、100 分制评分，输出带证据的正式报告与三阶段升级路线图。
 
 - 技能标识：`github-project-health-inspector`
-- 版本：1.0.1
+- 版本：1.0.2
 - 依赖：Python ≥ 3.8（**仅标准库**，无需 pip 安装）、git（可选，缺失时自动回退 zipball）
 - 可选：`GITHUB_TOKEN` 环境变量（API 配额 60/h → 5000/h）
 
@@ -16,13 +16,13 @@
 ```bash
 # macOS / Linux
 mkdir -p ~/.workbuddy/skills
-unzip github-project-health-inspector-1.0.1.zip -d ~/.workbuddy/skills/
+unzip github-project-health-inspector-1.0.2.zip -d ~/.workbuddy/skills/
 ```
 
 ```powershell
 # Windows PowerShell
 New-Item -ItemType Directory -Force "$env:USERPROFILE\.workbuddy\skills" | Out-Null
-Expand-Archive .\github-project-health-inspector-1.0.1.zip -DestinationPath "$env:USERPROFILE\.workbuddy\skills"
+Expand-Archive .\github-project-health-inspector-1.0.2.zip -DestinationPath "$env:USERPROFILE\.workbuddy\skills"
 ```
 
 安装后目录应为：

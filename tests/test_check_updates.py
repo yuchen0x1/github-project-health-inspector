@@ -71,6 +71,32 @@ class CheckUpdatesTests(unittest.TestCase):
             release(assets=[{"browser_download_url": url}]))))
         self.assertEqual(result["status"], "update_available")
 
+    def test_asset_urls_must_stay_on_canonical_github_path(self):
+        base = "https://github.com/%s/releases/download/v1.0.2/" % checker.REPOSITORY
+        invalid_urls = [
+            "https://github.com.evil.example/%s/releases/download/v1.0.2/skill.zip"
+            % checker.REPOSITORY,
+            "https://github.com@evil.example/%s/releases/download/v1.0.2/skill.zip"
+            % checker.REPOSITORY,
+            base + "nested/skill.zip",
+            base + "%2e%2e/other.zip",
+            base + "folder%2fskill.zip",
+            base + "skill.zip?redirect=https://evil.example",
+        ]
+        for url in invalid_urls:
+            with self.subTest(url=url):
+                result = checker.check_updates("1.0.1", opener=Mock(return_value=response(
+                    release(assets=[{"browser_download_url": url}]))))
+                self.assertEqual(result["status"], "unverified")
+                self.assertEqual(result["error"], "invalid_release_response")
+
+    def test_asset_url_cannot_use_encoded_path_separator(self):
+        # Encoded separators must not disguise an asset path component.
+        url = "https://github.com/%s/releases/download/v1.0.2/skill%%2f.zip" % checker.REPOSITORY
+        result = checker.check_updates("1.0.1", opener=Mock(return_value=response(
+            release(assets=[{"browser_download_url": url}]))))
+        self.assertEqual(result["error"], "invalid_release_response")
+
     def test_bad_json_and_large_responses_are_unverified(self):
         for body in (b"not json", b"\xff", b"[" * 2000 + b"]" * 2000,
                      b"x" * (checker.MAX_RESPONSE_BYTES + 1)):

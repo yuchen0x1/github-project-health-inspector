@@ -54,7 +54,7 @@ WEIGHTS = {
 }
 
 FILE_REF_RE = re.compile(
-    r"[\w./\\\-]+\.(?:py|pyi|js|jsx|ts|tsx|mjs|vue|svelte|go|rs|java|kt|swift|m|mm|"
+    r"(?<![A-Za-z0-9:/])[\w./\\\-]+\.(?:py|pyi|js|jsx|ts|tsx|mjs|vue|svelte|go|rs|java|kt|swift|m|mm|"
     r"c|h|cc|cpp|hpp|cs|rb|php|dart|scala|lua|sh|ps1|yml|yaml|json|toml|ini|cfg|sql|"
     r"html|css|scss|md|xml|gradle|csproj|sln|lock|txt)(?::\d+)?")
 URL_RE = re.compile(r"https?://[^\s)>\]\"']+")
@@ -399,9 +399,13 @@ def validate(md, min_competitors=5, strict=False):
         warnings.append("报告未使用 P0/P1/P2/P3 分级标记")
 
     # 4) 证据密度
-    file_refs = len(set(FILE_REF_RE.findall(md)))
-    urls = len(set(URL_RE.findall(md)))
-    vuln_ids = len(set(VULN_ID_RE.findall(md)))
+    # Evidence in fenced examples is illustrative, not evidence from the
+    # audited project. Keep the same rule used by headings, tables, and score
+    # parsing so a copied sample cannot satisfy evidence or vulnerability gates.
+    evidence_md = mask_code_fences(md)
+    file_refs = len(set(FILE_REF_RE.findall(evidence_md)))
+    urls = len(set(URL_RE.findall(evidence_md)))
+    vuln_ids = len(set(VULN_ID_RE.findall(evidence_md)))
     info.update({"unique_file_refs": file_refs, "unique_urls": urls, "vuln_ids": vuln_ids})
     min_files = 8 if strict else 5
     min_urls = 5 if strict else 3
@@ -496,7 +500,7 @@ def _safe_print(text):
 
 def main():
     ap = argparse.ArgumentParser(description="体检报告结构与证据校验")
-    ap.add_argument("--version", action="version", version="%(prog)s 1.0.1")
+    ap.add_argument("--version", action="version", version="%(prog)s 1.0.2")
     ap.add_argument("report", help="报告 Markdown 文件路径")
     ap.add_argument("--json", action="store_true", help="输出 JSON")
     ap.add_argument("--strict", action="store_true", help="更严格的证据数量门槛")

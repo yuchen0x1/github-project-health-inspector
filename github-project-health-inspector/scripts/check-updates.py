@@ -60,10 +60,16 @@ def _valid_release(data):
         url = asset.get("browser_download_url")
         if not isinstance(url, str):
             return False
-        prefix = official_root + "download/" + tag + "/"
         parsed = urllib.parse.urlsplit(url)
-        if (not url.startswith(prefix) or not url[len(prefix):]
-                or parsed.query or parsed.fragment):
+        prefix = "/%s/releases/download/%s/" % (REPOSITORY, tag)
+        if (parsed.scheme != "https" or parsed.netloc != "github.com"
+                or not parsed.path.startswith(prefix) or parsed.query or parsed.fragment):
+            return False
+        filename = parsed.path[len(prefix):]
+        decoded_filename = urllib.parse.unquote(filename)
+        if (not filename or "/" in filename or "\\" in filename
+                or decoded_filename in (".", "..")
+                or "/" in decoded_filename or "\\" in decoded_filename):
             return False
     return True
 

@@ -67,7 +67,7 @@ python scripts/report-validator.py "GitHub-项目名-体检报告-2026-11-23.md"
 
 ## 更新与升级
 
-当前版本 **1.0.1**。下载最新安装包后，将其中的 `github-project-health-inspector/` 覆盖到原 skills 目录，再重新打开 WorkBuddy 会话。报告和审计数据不属于技能安装包，不需要迁移；升级前请备份自己修改过的技能文件。
+当前版本 **1.0.2**。下载最新安装包后，将其中的 `github-project-health-inspector/` 覆盖到原 skills 目录，再重新打开 WorkBuddy 会话。报告和审计数据不属于技能安装包，不需要迁移；升级前请备份自己修改过的技能文件。
 
 ```bash
 python scripts/check-updates.py

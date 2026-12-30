@@ -40,7 +40,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 UA = "github-project-health-inspector/%s (+https://workbuddy.cn)" % VERSION
 API = "https://api.github.com"
 
@@ -407,21 +407,37 @@ class GitHubAPI:
         return out
 
     def get_all(self, path, params=None, max_pages=3, per_page=100):
-        """翻页拉取列表接口。"""
+        """翻页拉取列表接口；旧调用方仍只收到项目列表。"""
+        return self.get_all_result(path, params=params, max_pages=max_pages,
+                                   per_page=per_page)["items"]
+
+    def get_all_result(self, path, params=None, max_pages=3, per_page=100):
+        """返回列表及覆盖状态，避免把 API 错误误报成空列表。"""
         items, page = [], 1
         p = dict(params or {})
         p["per_page"] = per_page
+        result = {"items": items, "complete": False, "pages": 0, "error": None}
         while page <= max_pages:
             p["page"] = page
             r = self.get(path, p)
             data = r.get("data")
-            if not isinstance(data, list) or not data:
+            if r.get("status") != 200:
+                result["error"] = r.get("error") or "HTTP status %s" % r.get("status")
+                break
+            if not isinstance(data, list):
+                result["error"] = "GitHub returned a non-list response"
+                break
+            result["pages"] += 1
+            if not data:
+                result["complete"] = True
                 break
             items.extend(data)
             if len(data) < per_page:
+                result["complete"] = True
                 break
             page += 1
-        return items
+        result["truncated"] = not result["complete"] and result["error"] is None
+        return result
 
 
 # ---------------------------------------------------------------------------
@@ -1540,10 +1556,10 @@ def detect_duplication(root, code_files, window=6, max_files=800):
 # ---------------------------------------------------------------------------
 
 def mask_python_noise(txt):
-    """把 Python 注释与多行字符串（docstring）抹成空白，保留行号。
+    """把 Python 注释与字符串字面量抹成空白，保留行号。
 
-    目的：文档里的示例代码（如 `DEBUG = True` 的解释、`http://img.website.com`）
-    不应被当作真实风险。单行字符串保留，因为硬编码凭据通常就是单行赋值。
+    只供危险 API 初筛使用。凭据扫描仍读取原文，SQL 拼接和 eval/exec
+    由 AST 单独检查，避免规则目录或字符串示例制造风险命中。
     """
     try:
         import io
@@ -1556,8 +1572,7 @@ def mask_python_noise(txt):
         starts.append(starts[-1] + len(line))
     out = list(txt)
     for tok in toks:
-        is_docstring = (tok.type == tokenize.STRING and tok.start[0] != tok.end[0])
-        if tok.type != tokenize.COMMENT and not is_docstring:
+        if tok.type not in (tokenize.COMMENT, tokenize.STRING):
             continue
         a = starts[tok.start[0] - 1] + tok.start[1]
         b = starts[min(tok.end[0], len(starts)) - 1] + tok.end[1]
@@ -1565,6 +1580,42 @@ def mask_python_noise(txt):
             if out[i] != "\n":
                 out[i] = " "
     return "".join(out)
+
+
+def python_dynamic_risk_calls(txt):
+    """Return executable eval/exec and dynamically composed SQL call sites."""
+    try:
+        tree = ast.parse(txt)
+    except (SyntaxError, ValueError, TypeError):
+        return []
+
+    findings = []
+
+    def has_dynamic_sql(node):
+        if isinstance(node, ast.JoinedStr):
+            return any(isinstance(value, ast.FormattedValue) for value in node.values)
+        if isinstance(node, ast.BinOp):
+            if isinstance(node.op, ast.Add):
+                return any(isinstance(child, ast.Constant) and isinstance(child.value, str)
+                           for child in (node.left, node.right))
+            if isinstance(node.op, ast.Mod):
+                return isinstance(node.left, ast.Constant) and isinstance(node.left.value, str)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if node.func.attr == "format" and isinstance(node.func.value, ast.Constant):
+                return isinstance(node.func.value.value, str) and bool(node.args or node.keywords)
+        return False
+
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        function = node.func
+        if isinstance(function, ast.Name) and function.id in ("eval", "exec"):
+            findings.append(("动态代码执行", node.lineno, "代码注入", "high"))
+        name = function.attr if isinstance(function, ast.Attribute) else (
+            function.id if isinstance(function, ast.Name) else None)
+        if name in ("execute", "executemany", "query") and node.args and has_dynamic_sql(node.args[0]):
+            findings.append(("SQL 字符串拼接", node.lineno, "SQL 注入", "high"))
+    return findings
 
 
 # 示例/文档/测试目录中的"危险代码"多数是教学样例与断言，不计入风险清单
@@ -1594,6 +1645,9 @@ def analyze_security(root, files, stack):
         if not txt:
             continue
         scanned += 1
+        # Python security patterns should inspect executable code, not the
+        # scanner's own regex catalog or string examples. Keep line offsets
+        # stable so any confirmed match still points at the original source.
         masked = mask_python_noise(txt) if f["ext"] == ".py" else txt
         lines = txt.splitlines()
         # --- 密钥 ---
@@ -1618,8 +1672,19 @@ def analyze_security(root, files, stack):
             if NOISE_PATH_RE.search(rel):
                 noise_skipped += 1
             else:
+                if f["ext"] == ".py":
+                    for name, line_number, category, severity in python_dynamic_risk_calls(txt):
+                        findings["risks"].append({
+                            "pattern": name, "category": category, "severity": severity,
+                            "file": rel, "line": line_number,
+                            "evidence": lines[line_number - 1].strip()[:130]
+                            if line_number - 1 < len(lines) else "",
+                        })
+                risk_source = mask_python_noise(txt) if f["ext"] == ".py" else masked
                 for name, pattern, sev, cat in RISK_PATTERNS:
-                    for m in re.finditer(pattern, masked):
+                    if f["ext"] == ".py" and name in ("动态代码执行", "SQL 字符串拼接"):
+                        continue
+                    for m in re.finditer(pattern, risk_source):
                         ln = masked[:m.start()].count("\n") + 1
                         ev = (lines[ln - 1].strip()[:130] if ln - 1 < len(lines) else "")
                         if cat == "传输未加密" and EXAMPLE_HOST_RE.search(ev):
@@ -1855,8 +1920,12 @@ def analyze_github(repo, api, metadata_only=False):
         out["unavailable"].append("languages")
 
     # Issues（含 PR，需要过滤）
-    issues = api.get_all("/repos/%s/issues" % full, {"state": "open", "sort": "created",
-                                                     "direction": "desc"}, max_pages=2)
+    issue_result = api.get_all_result(
+        "/repos/%s/issues" % full, {"state": "open", "sort": "created",
+                                     "direction": "desc"}, max_pages=2)
+    issues = issue_result["items"]
+    if not issue_result["complete"]:
+        out["unavailable"].append("open issues (incomplete API response)")
     real_issues = [i for i in issues if "pull_request" not in i]
     stale_cut = datetime.now(timezone.utc) - timedelta(days=180)
     stale = 0
@@ -1874,6 +1943,9 @@ def analyze_github(repo, api, metadata_only=False):
     out["issues"] = {
         "open_sampled": len(real_issues),
         "open_total_reported": (d.get("open_issues_count") or 0),
+        "sample_complete": issue_result["complete"],
+        "sample_truncated": issue_result["truncated"],
+        "sample_error": issue_result["error"],
         "stale_180d_sampled": stale,
         "top_labels": label_counter.most_common(12),
         "oldest_open": sorted([{"number": i["number"], "title": i["title"][:90],
@@ -1885,9 +1957,16 @@ def analyze_github(repo, api, metadata_only=False):
     }
 
     # PRs
-    prs = api.get_all("/repos/%s/pulls" % full, {"state": "open"}, max_pages=2)
+    pull_result = api.get_all_result("/repos/%s/pulls" % full,
+                                     {"state": "open"}, max_pages=2)
+    prs = pull_result["items"]
+    if not pull_result["complete"]:
+        out["unavailable"].append("open pull requests (incomplete API response)")
     out["pulls"] = {
         "open_sampled": len(prs),
+        "sample_complete": pull_result["complete"],
+        "sample_truncated": pull_result["truncated"],
+        "sample_error": pull_result["error"],
         "list": [{"number": p["number"], "title": p["title"][:90], "created_at": p["created_at"],
                   "draft": p.get("draft"), "user": (p.get("user") or {}).get("login")}
                  for p in prs[:10]],
@@ -2272,9 +2351,12 @@ def build_summary(data, out_path):
         g = data.get("repository", {})
         A("--- GitHub 健康度 ---")
         iss = g.get("issues", {})
-        A("Open Issues(抽样): %s（其中 180 天未更新 %s）" % (v(iss.get("open_sampled")),
-                                                          v(iss.get("stale_180d_sampled"))))
-        A("Open PRs(抽样)   : %s" % v(g.get("pulls", {}).get("open_sampled")))
+        issue_sample_note = "" if iss.get("sample_complete") else "（采样不完整）"
+        pull_data = g.get("pulls", {})
+        pull_sample_note = "" if pull_data.get("sample_complete") else "（采样不完整）"
+        A("Open Issues(抽样): %s（其中 180 天未更新 %s）%s" % (
+            v(iss.get("open_sampled")), v(iss.get("stale_180d_sampled")), issue_sample_note))
+        A("Open PRs(抽样)   : %s%s" % (v(pull_data.get("open_sampled")), pull_sample_note))
         A("近 90 天提交     : %s" % v(g.get("commits", {}).get("last_90d_count")))
         A("最新 Release     : %s（%s 天前）" % (
             v((g.get("releases", {}).get("latest") or {}).get("tag")),

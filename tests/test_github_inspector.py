@@ -32,6 +32,35 @@ class RepositoryURLTests(unittest.TestCase):
                 expected = name[:-4] if name.endswith(".git") else name
                 self.assertEqual(inspector.parse_repo_url("owner/" + name)["repo"], expected)
 
+    def test_get_all_preserves_legacy_items_and_reports_response_state(self):
+        api = inspector.GitHubAPI(budget=5)
+        with mock.patch.object(api, "get", return_value={"status": 200, "data": []}):
+            result = api.get_all_result("/repos/o/r/issues", max_pages=2)
+            legacy = api.get_all("/repos/o/r/issues", max_pages=2)
+        self.assertEqual(result["items"], [])
+        self.assertTrue(result["complete"])
+        self.assertFalse(result["truncated"])
+        self.assertEqual(legacy, [])
+
+    def test_get_all_distinguishes_api_error_from_empty_list(self):
+        api = inspector.GitHubAPI(budget=5)
+        with mock.patch.object(api, "get", return_value={"status": 403, "data": None,
+                                                          "error": "forbidden"}):
+            result = api.get_all_result("/repos/o/r/issues", max_pages=2)
+        self.assertEqual(result["items"], [])
+        self.assertFalse(result["complete"])
+        self.assertFalse(result["truncated"])
+        self.assertEqual(result["error"], "forbidden")
+
+    def test_get_all_reports_page_cap_as_truncated(self):
+        api = inspector.GitHubAPI(budget=5)
+        page = [{"number": n} for n in range(2)]
+        with mock.patch.object(api, "get", return_value={"status": 200, "data": page}):
+            result = api.get_all_result("/repos/o/r/issues", max_pages=1, per_page=2)
+        self.assertEqual(result["items"], page)
+        self.assertFalse(result["complete"])
+        self.assertTrue(result["truncated"])
+
     def test_rejects_non_github_hosts_and_unsafe_repository_segments(self):
         for url in ("https://gitlab.com/owner/repo", "https://github.com/a/%2e%2e",
                     "https://github.com/a/x%2Fy", "owner/.git", "../repo"):
@@ -238,7 +267,63 @@ class OSVAuditTests(unittest.TestCase):
         self.assertEqual(len(result["vulnerable_packages"]), 60)
 
 
+class GitHubSamplingTests(unittest.TestCase):
+    def test_issue_and_pull_api_failures_are_marked_unavailable(self):
+        class FakeAPI:
+            calls = 0
+            rate = {"remaining": 10}
+            notes = []
+
+            def get(self, path, params=None):
+                if path == "/repos/owner/repo":
+                    return {"status": 200, "data": {"full_name": "owner/repo"}}
+                if path.endswith("/languages"):
+                    return {"status": 200, "data": {}}
+                return {"status": 404, "data": None, "error": "not found"}
+
+            def get_all_result(self, path, params=None, max_pages=3, per_page=100):
+                return {"items": [], "complete": False, "truncated": False,
+                        "error": "forbidden"}
+
+            def get_all(self, path, params=None, max_pages=3, per_page=100):
+                return []
+
+        result = inspector.analyze_github({"owner": "owner", "repo": "repo"}, FakeAPI())
+        self.assertFalse(result["issues"]["sample_complete"])
+        self.assertEqual(result["issues"]["sample_error"], "forbidden")
+        self.assertFalse(result["pulls"]["sample_complete"])
+        self.assertIn("open issues (incomplete API response)", result["unavailable"])
+        self.assertIn("open pull requests (incomplete API response)", result["unavailable"])
+
+
 class SecurityScanningTests(unittest.TestCase):
+    def test_python_rule_examples_in_strings_are_not_reported_as_risks(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            (root / "scanner.py").write_text(
+                'RULES = [("unsafe", r"ObjectInputStream|debug\\s*:\\s*true")]\n'
+                'def load(value):\n'
+                '    return safe_loader(value)\n', encoding="utf-8")
+            files, _ = inspector.walk_files(root)
+            result = inspector.analyze_security(root, files, {})
+            self.assertEqual(result["risks"], [])
+
+    def test_python_executable_risk_still_reports_original_line(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            (root / "app.py").write_text(
+                'def load(value):\n'
+                '    return eval(value)\n'
+                'def query(cursor, user):\n'
+                '    return cursor.execute("SELECT * FROM users WHERE id=" + user)\n',
+                encoding="utf-8")
+            files, _ = inspector.walk_files(root)
+            result = inspector.analyze_security(root, files, {})
+            self.assertTrue(any(item["pattern"] == "动态代码执行" and item["line"] == 2
+                                for item in result["risks"]))
+            self.assertTrue(any(item["pattern"] == "SQL 字符串拼接" and item["line"] == 4
+                                for item in result["risks"]))
+
     def test_real_source_names_are_not_skipped_and_evidence_is_redacted(self):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)

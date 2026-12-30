@@ -144,6 +144,25 @@ class ValidationTests(unittest.TestCase):
         md = report().replace("未发现已知漏洞", "发现已知漏洞")
         self.assertTrue(any("没有任何 CVE" in e for e in validator.validate(md)["errors"]))
 
+    def test_fenced_examples_do_not_count_as_audit_evidence(self):
+        md = report()
+        md = md.replace(" ".join("source%d.py:%d" % (i, i + 1) for i in range(8)), "")
+        md = md.replace(" ".join("https://example.com/evidence/%d" % i for i in range(5)), "")
+        md = md.replace("未发现已知漏洞", "发现已知漏洞")
+        md += ("\n```text\n" +
+               " ".join("fake%d.py:%d" % (i, i + 1) for i in range(8)) + "\n" +
+               " ".join("https://example.com/fake/%d" % i for i in range(5)) + "\n" +
+               "CVE-2026-12345\n```\n")
+        result = validator.validate(md)
+        self.assertEqual(result["info"]["unique_file_refs"], 0)
+        # Competitor rows remain visible evidence and are counted normally.
+        self.assertEqual(result["info"]["unique_urls"], 5)
+        self.assertEqual(result["info"]["vuln_ids"], 0)
+        self.assertTrue(any("没有任何 CVE" in e for e in result["errors"]))
+
+    def test_repository_url_suffix_is_not_a_file_reference(self):
+        self.assertEqual(validator.FILE_REF_RE.findall("https://github.com/a/repo0"), [])
+
     def test_existing_sample_still_passes(self):
         sample = ROOT / "体检报告" / "GitHub-Flask-体检报告-2026-11-23.md"
         result = validator.validate(validator.read_report(sample))
@@ -155,7 +174,7 @@ class CliTests(unittest.TestCase):
         result = subprocess.run([sys.executable, str(SCRIPT), "--version"],
                                 capture_output=True, check=False)
         self.assertEqual(result.returncode, 0)
-        self.assertIn(b"1.0.1", result.stdout)
+        self.assertIn(b"1.0.2", result.stdout)
 
     def test_json_is_usable_on_ascii_console(self):
         with tempfile.TemporaryDirectory() as temp:

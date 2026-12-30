@@ -3,7 +3,7 @@ name: github-project-health-inspector
 description: "用户发送 GitHub 仓库链接（或 owner/repo、本地项目目录）即触发：自动克隆读取源码、识别技术栈、审计安全与依赖漏洞、分析代码质量/架构/性能/UI/工程化、检索同类开源项目对比、按 100 分制打分、生成带证据的正式体检报告与三阶段升级路线图。触发词：GitHub 体检、项目体检、仓库审计、代码审查、仓库健康度、code review my repo、audit this repo、分析这个仓库、看看这个项目怎么样、github.com 链接。"
 description_zh: "只要一个 GitHub 链接，全自动完成代码/安全/性能/工程化审计 + 竞品对比 + 评分 + 升级路线图"
 description_en: "Paste a GitHub URL and get a full evidence-backed health audit, competitor analysis and upgrade roadmap"
-version: 1.0.1
+version: 1.0.2
 display_name: "GitHub 项目全方位体检专家"
 display_name_en: "GitHub Project Health Inspector"
 license: MIT
